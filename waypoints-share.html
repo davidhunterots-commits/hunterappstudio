@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>A place was shared with you · Waypoints</title>
+<title>Shared with you on Waypoints</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Alfa+Slab+One&family=Poppins:ital,wght@0,400;0,600;1,400&family=Space+Mono:wght@700&display=swap" rel="stylesheet">
@@ -41,6 +41,12 @@
   .hint{ font-size:13px; opacity:.78; margin:10px 4px 0; line-height:1.45; }
   footer{ text-align:center; font-size:12.5px; opacity:.7; margin-top:30px; }
   footer a{ color:inherit; }
+  .place-list{ list-style:none; margin:12px 0 0; padding:0; }
+  .place-list li{ padding:10px 0; border-top:2px dashed rgba(43,38,32,.18); }
+  .place-list li:first-child{ border-top:0; }
+  .place-list b{ display:block; font-size:16px; }
+  .place-list span{ display:block; font-size:13.5px; opacity:.8; overflow-wrap:anywhere; }
+  .more{ font-size:13.5px; opacity:.75; margin-top:8px; }
   [hidden]{ display:none !important; }
 </style>
 </head>
@@ -62,7 +68,7 @@
   <section id="actions" class="actions" hidden>
     <div id="app-store"></div>
     <a id="web-link" class="btn secondary" href="#" hidden>Add it in the web version (beta)</a>
-    <p class="hint">Already have Waypoints? Open this link from Messages, Mail, or Notes and it opens right in the app.</p>
+    <p class="hint" id="open-hint">Already have Waypoints? Open this link from Messages, Mail, or Notes and it opens right in the app.</p>
   </section>
 
   <section id="generic" class="card" hidden>
@@ -137,6 +143,26 @@ function parseShareUrl(urlString){
   }
 }
 
+// 2.0: a whole trip or city. Short links ("#list=c" + a code) open in the app, which fetches the places and
+// photos from iCloud; this page can't read those, so it explains how to add them. Longer links carry the places
+// themselves, and this page lists them.
+function parseListUrl(urlString){
+  const s = String(urlString || '');
+  if(!/[#?&]list=/.test(s)) return { found: false };
+  if(/[#?&]list=c[a-f0-9]{32}(?![A-Za-z0-9_-])/.test(s)) return { found: true, cloud: true };
+  try{
+    const encoded = (s.match(/[#?&]list=([A-Za-z0-9_-]*)/) || [])[1] || '';
+    const raw = JSON.parse(fromBase64Url(encoded));
+    if(!raw || raw.v !== 1 || !Array.isArray(raw.p)) return { found: true, list: null };
+    const from = clip(raw.f, 60);
+    const places = raw.p.slice(0, 500).map(x => sanitizeSharedPlace(Object.assign({}, x, { v: 1, f: from }))).filter(Boolean);
+    if(!places.length) return { found: true, list: null };
+    return { found: true, list: { kind: raw.k === 'trip' ? 'trip' : 'city', title: clip(raw.t, 80), from, places } };
+  }catch(e){
+    return { found: true, list: null };
+  }
+}
+
 function fullAddress(address, city){
   const a = String(address || '').trim(), c = String(city || '').trim();
   if(!a) return c;
@@ -152,7 +178,55 @@ function el(tag, cls, text){
   if(text != null) n.textContent = text;
   return n;
 }
+function showAppStore(){
+  const store = document.getElementById('app-store');
+  if(APP_STORE_URL){
+    const a = el('a', 'btn primary', 'Get Waypoints on the App Store');
+    a.href = APP_STORE_URL;
+    store.appendChild(a);
+  } else {
+    store.appendChild(el('p', 'soon', 'Waypoints is coming soon to the App Store.'));
+  }
+}
+function renderList(r){
+  const body = document.getElementById('shared-body');
+  if(r.cloud){
+    body.appendChild(el('h1', null, 'Places were shared with you'));
+    body.appendChild(el('div', 'line', 'Someone sent you a trip or a city from Waypoints, with its photos and notes.'));
+    body.appendChild(el('div', 'line', 'Get Waypoints, then tap this link again on your iPhone or iPad to add them.'));
+    document.getElementById('open-hint').textContent = 'Already have Waypoints? Make sure it is up to date (version 2.0 or later), then open this link from Messages, Mail, or Notes.';
+  } else {
+    const L = r.list, n = L.places.length;
+    body.appendChild(el('h1', null, L.title || (L.kind === 'trip' ? 'A trip' : 'A city')));
+    body.appendChild(el('div', 'line', (L.from ? L.from + ' shared ' : 'Shared with you: ') + n + ' place' + (n === 1 ? '' : 's') + (L.kind === 'trip' ? ' from this trip.' : '.')));
+    const ul = el('ul', 'place-list');
+    L.places.slice(0, 40).forEach(p => {
+      const li = el('li');
+      li.appendChild(el('b', null, p.name));
+      const where = fullAddress(p.address, p.city);
+      if(where) li.appendChild(el('span', null, '📍 ' + where));
+      if(p.notes) li.appendChild(el('span', null, p.notes));
+      ul.appendChild(li);
+    });
+    body.appendChild(ul);
+    if(n > 40) body.appendChild(el('div', 'more', 'and ' + (n - 40) + ' more'));
+    document.title = (L.title || 'Places') + ' · shared on Waypoints';
+    document.getElementById('open-hint').textContent = 'Already have Waypoints? Make sure it is up to date (version 2.0 or later), then open this link from Messages, Mail, or Notes to add them all.';
+  }
+  document.querySelector('#shared .band').textContent = 'Shared with you';
+  document.getElementById('shared').hidden = false;
+  document.getElementById('actions').hidden = false;
+  showAppStore();
+}
+
 function render(){
+  const lr = parseListUrl(location.href);
+  if(lr.found && (lr.cloud || lr.list)){ renderList(lr); return; }
+  if(lr.found){
+    document.getElementById('generic').hidden = false;
+    document.getElementById('broken').hidden = false;
+    return;
+  }
   const r = parseShareUrl(location.href);
   if(!r.found || !r.place){
     document.getElementById('generic').hidden = false;
@@ -185,14 +259,7 @@ function render(){
   document.getElementById('actions').hidden = false;
   document.title = p.name + ' · shared on Waypoints';
 
-  const store = document.getElementById('app-store');
-  if(APP_STORE_URL){
-    const a = el('a', 'btn primary', 'Get Waypoints on the App Store');
-    a.href = APP_STORE_URL;
-    store.appendChild(a);
-  } else {
-    store.appendChild(el('p', 'soon', 'Waypoints is coming soon to the App Store.'));
-  }
+  showAppStore();
   if(WEB_VERSION_URL){
     const encoded = (location.href.match(/[#?&]add=([A-Za-z0-9_-]*)/) || [])[1] || '';
     const w = document.getElementById('web-link');
